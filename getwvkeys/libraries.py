@@ -20,6 +20,7 @@ import hashlib
 import logging
 import secrets
 import sqlite3
+import threading
 import time
 import uuid
 from typing import Union
@@ -80,8 +81,52 @@ common_privacy_cert = (
     "7gLwDS6NWYYQSqzE3Udf2W7pzk4ybyG4PHBYV3s4cyzdq8amvtE/sNSdOKReuHpfQ="
 )
 
-wv_sessions: dict[str, WidevineCdm] = dict()
-pr_sessions: dict[str, PlayreadyCdm] = dict()
+class CdmSessionStore:
+    """
+    Maps a hex session id to the CDM that opened it, between the challenge and license requests.
+    Entries are removed when the session ends, and expire after ttl_seconds so abandoned challenges
+    don't accumulate. Per-process only (see the README note about gunicorn workers).
+    """
+
+    def __init__(self, ttl_seconds: int = 600):
+        self.ttl_seconds = ttl_seconds
+        self._entries: dict[str, tuple[Union[WidevineCdm, PlayreadyCdm], float]] = {}
+        self._lock = threading.Lock()
+
+    def _prune(self, now: float):
+        expired = [sid for sid, (_, created) in self._entries.items() if now - created > self.ttl_seconds]
+        for sid in expired:
+            del self._entries[sid]
+
+    def put(self, session_id: str, cdm: Union[WidevineCdm, PlayreadyCdm]):
+        now = time.time()
+        with self._lock:
+            self._prune(now)
+            self._entries[session_id] = (cdm, now)
+
+    def get(self, session_id: Union[str, None]):
+        if not session_id:
+            return None
+        with self._lock:
+            entry = self._entries.get(session_id)
+            if entry is None:
+                return None
+            cdm, created = entry
+            if time.time() - created > self.ttl_seconds:
+                del self._entries[session_id]
+                return None
+            return cdm
+
+    def pop(self, session_id: Union[str, None]):
+        if not session_id:
+            return None
+        with self._lock:
+            entry = self._entries.pop(session_id, None)
+        return entry[0] if entry else None
+
+
+wv_sessions = CdmSessionStore()
+pr_sessions = CdmSessionStore()
 sessions: dict[str, Union[WidevineCdm, PlayreadyCdm]] = dict()
 
 

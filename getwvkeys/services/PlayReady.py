@@ -199,51 +199,117 @@ class PlayReady(BaseService):
             #         return jsonify(data)
             #     return render_template("success.html", page_title="Success", results=data)
 
-            device = self.library.get_prd_by_hash(self.device)
-            if not device:
+            prd = self.library.get_prd_by_hash(self.device)
+            if not prd:
                 raise BadRequest("PRD not found")
 
-            cdm = pr_sessions.get(self.session_id)
-            if not cdm:
-                device = PlayreadyDevice.loads(device.prd)
-                cdm = PlayreadyCdm.from_device(device)
+            # always start from a fresh CDM for the requested device; a client-supplied session id
+            # must not pull in another session's CDM (possibly for a different device)
+            cdm = PlayreadyCdm.from_device(PlayreadyDevice.loads(prd.prd))
 
             try:
                 self.session_id = cdm.open().hex()
-                pr_sessions[self.session_id] = cdm
             except PlayreadyTooManySessions as e:
                 raise InternalServerError("[PlayReady] Too many open sessions, please try again in a few minutes")
 
+            # the session is only kept when a challenge is handed back for the license step
+            keep_session = False
             try:
-                license_request = cdm.get_license_challenge(
-                    session_id=bytes.fromhex(self.session_id), wrm_header=self.pssh.wrm_headers[0]
-                )
-            except PlayreadyInvalidInitData as e:
-                logger.exception(e)
-                raise BadRequest("[PlayReady] Invalid init data")
-            # except Exception as e:
-            #     logger.exception(e)
-            #     raise BadRequest("[PlayReady] An error occurred")
-
-            if self.curl or self.is_web:
                 try:
-                    license_response = self.post_data(self.license_url, self.headers, license_request, self.proxy)
+                    license_request = cdm.get_license_challenge(
+                        session_id=bytes.fromhex(self.session_id), wrm_header=self.pssh.wrm_headers[0]
+                    )
+                except PlayreadyInvalidInitData as e:
+                    logger.exception(e)
+                    raise BadRequest("[PlayReady] Invalid init data")
+                # except Exception as e:
+                #     logger.exception(e)
+                #     raise BadRequest("[PlayReady] An error occurred")
+
+                if self.curl or self.is_web:
+                    try:
+                        license_response = self.post_data(self.license_url, self.headers, license_request, self.proxy)
+                        cdm.parse_license(
+                            session_id=bytes.fromhex(self.session_id),
+                            licence=license_response,
+                        )
+                    except PlayreadyInvalidSession as e:
+                        logger.exception(e)
+                        raise BadRequest("[PlayReady] Invalid session")
+                    except PlayreadyInvalidLicense as e:
+                        logger.exception(e)
+                        raise BadRequest("[PlayReady] Invalid License")
+                    # except Exception as e:
+                    #     logger.exception(e)
+                    #     raise BadRequest("[PlayReady] An error occurred")
+
+                    try:
+                        keys = cdm.get_keys(session_id=bytes.fromhex(self.session_id))
+                    except ValueError as e:
+                        logger.exception(e)
+                        raise BadRequest("[PlayReady] Failed to get keys")
+
+                    for key in keys:
+                        self.content_keys.append(
+                            CachedKey(
+                                key.key_id.hex,
+                                self.time,
+                                self.user_id,
+                                self.license_url,
+                                key.key.hex(),
+                            )
+                        )
+
+                    # caching
+                    data = self._cache_keys()
+                    data["device"] = self.device
+                    data["security_level"] = f"SL{cdm.security_level}"
+
+                    if self.curl:
+                        return jsonify(data)
+
+                    return render_template("success.html", page_title="Success", results=data)
+                else:
+                    pr_sessions.put(self.session_id, cdm)
+                    keep_session = True
+                    return jsonify(
+                        {
+                            "challenge": license_request,
+                            "session_id": self.session_id,
+                            "device": self.device,
+                            "security_level": f"SL{cdm.security_level}",
+                        }
+                    )
+            finally:
+                if not keep_session:
+                    self._end_session(cdm)
+        else:
+            # get session; it is ended below whether or not the license parses
+            cdm = pr_sessions.pop(self.session_id)
+            if not cdm:
+                raise BadRequest("[PlayReady] Session not found, did you generate a challenge first?")
+
+            try:
+                try:
                     cdm.parse_license(
                         session_id=bytes.fromhex(self.session_id),
-                        licence=license_response,
+                        licence=self.license_response,
                     )
+                except PlayreadyInvalidLicense as e:
+                    logger.exception(e)
+                    raise BadRequest("[PlayReady] Invalid license")
                 except PlayreadyInvalidSession as e:
                     logger.exception(e)
                     raise BadRequest("[PlayReady] Invalid session")
-                except PlayreadyInvalidLicense as e:
-                    logger.exception(e)
-                    raise BadRequest("[PlayReady] Invalid License")
                 # except Exception as e:
                 #     logger.exception(e)
                 #     raise BadRequest("[PlayReady] An error occurred")
 
                 try:
                     keys = cdm.get_keys(session_id=bytes.fromhex(self.session_id))
+                except PlayreadyInvalidSession as e:
+                    logger.exception(e)
+                    raise BadRequest("[PlayReady] Invalid session")
                 except ValueError as e:
                     logger.exception(e)
                     raise BadRequest("[PlayReady] Failed to get keys")
@@ -260,76 +326,21 @@ class PlayReady(BaseService):
                     )
 
                 # caching
-                data = self._cache_keys()
-                data["device"] = self.device
-                data["security_level"] = f"SL{cdm.security_level}"
+                output = self._cache_keys()
+                output["device"] = self.device
+                output["security_level"] = f"SL{cdm.security_level}"
 
-                # close the session
-                cdm.close(session_id=bytes.fromhex(self.session_id))
+                return jsonify(output)
+            finally:
+                self._end_session(cdm)
 
-                if self.curl:
-                    return jsonify(data)
-
-                return render_template("success.html", page_title="Success", results=data)
-            else:
-                return jsonify(
-                    {
-                        "challenge": license_request,
-                        "session_id": self.session_id,
-                        "device": self.device,
-                        "security_level": f"SL{cdm.security_level}",
-                    }
-                )
-        else:
-            # get session
-            cdm = pr_sessions.get(self.session_id)
-            if not cdm:
-                raise BadRequest("[PlayReady] Session not found, did you generate a challenge first?")
-
-            try:
-                cdm.parse_license(
-                    session_id=bytes.fromhex(self.session_id),
-                    licence=self.license_response,
-                )
-            except PlayreadyInvalidLicense as e:
-                logger.exception(e)
-                raise BadRequest("[PlayReady] Invalid license")
-            except PlayreadyInvalidSession as e:
-                logger.exception(e)
-                raise BadRequest("[PlayReady] Invalid session")
-            # except Exception as e:
-            #     logger.exception(e)
-            #     raise BadRequest("[PlayReady] An error occurred")
-
-            try:
-                keys = cdm.get_keys(session_id=bytes.fromhex(self.session_id))
-            except PlayreadyInvalidSession as e:
-                logger.exception(e)
-                raise BadRequest("[PlayReady] Invalid session")
-            except ValueError as e:
-                logger.exception(e)
-                raise BadRequest("[PlayReady] Failed to get keys")
-
-            for key in keys:
-                self.content_keys.append(
-                    CachedKey(
-                        key.key_id.hex,
-                        self.time,
-                        self.user_id,
-                        self.license_url,
-                        key.key.hex(),
-                    )
-                )
-
-            # caching
-            output = self._cache_keys()
-            output["device"] = self.device
-            output["security_level"] = f"SL{cdm.security_level}"
-
-            # close the session
+    def _end_session(self, cdm: PlayreadyCdm):
+        """Close the CDM session and forget it; safe to call on an already-closed session"""
+        pr_sessions.pop(self.session_id)
+        try:
             cdm.close(session_id=bytes.fromhex(self.session_id))
-
-            return jsonify(output)
+        except PlayreadyInvalidSession:
+            pass
 
     def _cache_keys(self):
         self.library.cache_keys(self.content_keys)

@@ -169,66 +169,134 @@ class Widevine(BaseService):
             except (Exception,):
                 self.headers = self.yamldomagic(self.headers)
 
-            device = self.library.get_wvd_by_hash(self.device)
-            if not device:
+            wvd = self.library.get_wvd_by_hash(self.device)
+            if not wvd:
                 raise BadRequest("WVD not found")
 
-            cdm = wv_sessions.get(self.session_id)
-            if not cdm:
-                device = WidevineDevice.loads(device.wvd)
-                cdm = WidevineCdm.from_device(device)
+            # always start from a fresh CDM for the requested device; a client-supplied session id
+            # must not pull in another session's CDM (possibly for a different device)
+            cdm = WidevineCdm.from_device(WidevineDevice.loads(wvd.wvd))
 
             try:
                 self.session_id = cdm.open().hex()
-                wv_sessions[self.session_id] = cdm
             except WidevineTooManySessions as e:
                 raise InternalServerError("[Widevine] Too many open sessions, please try again in a few minutes")
 
-            if self.server_certificate:
+            # the session is only kept when a challenge is handed back for the license step
+            keep_session = False
+            try:
+                if self.server_certificate:
+                    try:
+                        cdm.set_service_certificate(bytes.fromhex(self.session_id), self.server_certificate)
+                    except WidevineInvalidSession as e:
+                        logger.exception(e)
+                        raise BadRequest("[Widevine] Invalid Session")
+                    except WidevineSignatureMismatch as e:
+                        logger.exception(e)
+                        raise BadRequest("[Widevine] Server Certificate Signature Mismatch")
+                    # except Exception as e:
+                    #     logger.exception(e)
+                    #     raise BadRequest("[Widevine] An error occurred")
+
                 try:
-                    cdm.set_service_certificate(self.session_id, self.server_certificate)
-                except WidevineInvalidSession as e:
+                    license_request = cdm.get_license_challenge(
+                        session_id=bytes.fromhex(self.session_id),
+                        pssh=self.pssh,
+                        privacy_mode=True,
+                    )
+                except WidevineInvalidInitData as e:
                     logger.exception(e)
-                    raise BadRequest("[Widevine] Invalid Session")
-                except WidevineSignatureMismatch as e:
-                    logger.exception(e)
-                    raise BadRequest("[Widevine] Server Certificate Signature Mismatch")
+                    raise BadRequest("[Widevine] Invalid init data")
                 # except Exception as e:
                 #     logger.exception(e)
                 #     raise BadRequest("[Widevine] An error occurred")
 
-            try:
-                license_request = cdm.get_license_challenge(
-                    session_id=bytes.fromhex(self.session_id),
-                    pssh=self.pssh,
-                    privacy_mode=True,
-                )
-            except WidevineInvalidInitData as e:
-                logger.exception(e)
-                raise BadRequest("[Widevine] Invalid init data")
-            # except Exception as e:
-            #     logger.exception(e)
-            #     raise BadRequest("[Widevine] An error occurred")
+                if self.curl or self.is_web:
+                    try:
+                        license_response = self.post_data(self.license_url, self.headers, license_request, self.proxy)
+                        cdm.parse_license(
+                            session_id=bytes.fromhex(self.session_id),
+                            license_message=license_response,
+                        )
+                    except WidevineInvalidSession as e:
+                        logger.exception(e)
+                        raise BadRequest("[Widevine] Invalid Session")
+                    except WidevineInvalidLicenseMessage as e:
+                        logger.exception(e)
+                        raise BadRequest("[Widevine] Invalid License Message")
+                    # except Exception as e:
+                    #     logger.exception(e)
+                    #     raise BadRequest("[Widevine] An error occurred")
 
-            if self.curl or self.is_web:
+                    try:
+                        keys = cdm.get_keys(session_id=bytes.fromhex(self.session_id), type_="CONTENT")
+                    except ValueError as e:
+                        logger.exception(e)
+                        raise BadRequest("[Widevine] Failed to get keys")
+
+                    for key in keys:
+                        self.content_keys.append(
+                            CachedKey(
+                                key.kid.hex,
+                                self.time,
+                                self.user_id,
+                                self.license_url,
+                                key.key.hex(),
+                            )
+                        )
+
+                    # caching
+                    data = self._cache_keys()
+                    data["device"] = self.device
+                    data["security_level"] = f"L{cdm.security_level}"
+
+                    print(json.dumps(data, indent=4))
+
+                    if self.curl:
+                        return jsonify(data)
+
+                    return render_template("success.html", page_title="Success", results=data)
+                else:
+                    wv_sessions.put(self.session_id, cdm)
+                    keep_session = True
+                    return jsonify(
+                        {
+                            "challenge": base64.b64encode(license_request).decode(),
+                            "session_id": self.session_id,
+                            "device": self.device,
+                            "security_level": f"L{cdm.security_level}",
+                        }
+                    )
+            finally:
+                if not keep_session:
+                    self._end_session(cdm)
+        else:
+            # get session; it is ended below whether or not the license parses
+            cdm = wv_sessions.pop(self.session_id)
+            if not cdm:
+                raise BadRequest("Session not found, did you generate a challenge first?")
+
+            try:
                 try:
-                    license_response = self.post_data(self.license_url, self.headers, license_request, self.proxy)
                     cdm.parse_license(
                         session_id=bytes.fromhex(self.session_id),
-                        license_message=license_response,
+                        license_message=self.license_response,
                     )
-                except WidevineInvalidSession as e:
-                    logger.exception(e)
-                    raise BadRequest("[Widevine] Invalid Session")
                 except WidevineInvalidLicenseMessage as e:
                     logger.exception(e)
                     raise BadRequest("[Widevine] Invalid License Message")
+                except WidevineInvalidSession as e:
+                    logger.exception(e)
+                    raise BadRequest("[Widevine] Invalid Session")
                 # except Exception as e:
                 #     logger.exception(e)
-                #     raise BadRequest("[Widevine] An error occurred")
+                #     raise BadRequest("[Widevine] Exception: " + str(e))
 
                 try:
                     keys = cdm.get_keys(session_id=bytes.fromhex(self.session_id), type_="CONTENT")
+                except WidevineInvalidSession as e:
+                    logger.exception(e)
+                    raise BadRequest("[Widevine] Invalid Session")
                 except ValueError as e:
                     logger.exception(e)
                     raise BadRequest("[Widevine] Failed to get keys")
@@ -245,78 +313,21 @@ class Widevine(BaseService):
                     )
 
                 # caching
-                data = self._cache_keys()
-                data["device"] = self.device
-                data["security_level"] = f"L{cdm.security_level}"
+                output = self._cache_keys()
+                output["device"] = self.device
+                output["security_level"] = f"L{cdm.security_level}"
 
-                print(json.dumps(data, indent=4))
+                return jsonify(output)
+            finally:
+                self._end_session(cdm)
 
-                # close the session
-                cdm.close(session_id=bytes.fromhex(self.session_id))
-
-                if self.curl:
-                    return jsonify(data)
-
-                return render_template("success.html", page_title="Success", results=data)
-            else:
-                return jsonify(
-                    {
-                        "challenge": base64.b64encode(license_request).decode(),
-                        "session_id": self.session_id,
-                        "device": self.device,
-                        "security_level": f"L{cdm.security_level}",
-                    }
-                )
-        else:
-            # get session
-            cdm = wv_sessions.get(self.session_id)
-            if not cdm:
-                raise BadRequest("Session not found, did you generate a challenge first?")
-
-            try:
-                cdm.parse_license(
-                    session_id=bytes.fromhex(self.session_id),
-                    license_message=self.license_response,
-                )
-            except WidevineInvalidLicenseMessage as e:
-                logger.exception(e)
-                raise BadRequest("[Widevine] Invalid License Message")
-            except WidevineInvalidSession as e:
-                logger.exception(e)
-                raise BadRequest("[Widevine] Invalid Session")
-            # except Exception as e:
-            #     logger.exception(e)
-            #     raise BadRequest("[Widevine] Exception: " + str(e))
-
-            try:
-                keys = cdm.get_keys(session_id=bytes.fromhex(self.session_id), type_="CONTENT")
-            except WidevineInvalidSession as e:
-                logger.exception(e)
-                raise BadRequest("[Widevine] Invalid Session")
-            except ValueError as e:
-                logger.exception(e)
-                raise BadRequest("[Widevine] Failed to get keys")
-
-            for key in keys:
-                self.content_keys.append(
-                    CachedKey(
-                        key.kid.hex,
-                        self.time,
-                        self.user_id,
-                        self.license_url,
-                        key.key.hex(),
-                    )
-                )
-
-            # caching
-            output = self._cache_keys()
-            output["device"] = self.device
-            output["security_level"] = f"L{cdm.security_level}"
-
-            # close the session
+    def _end_session(self, cdm: WidevineCdm):
+        """Close the CDM session and forget it; safe to call on an already-closed session"""
+        wv_sessions.pop(self.session_id)
+        try:
             cdm.close(session_id=bytes.fromhex(self.session_id))
-
-            return jsonify(output)
+        except WidevineInvalidSession:
+            pass
 
     def _cache_keys(self):
         self.library.cache_keys(self.content_keys)
