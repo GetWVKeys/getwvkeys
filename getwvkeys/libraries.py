@@ -120,13 +120,26 @@ class Library:
 
     def cache_keys(self, cached_keys: list[CachedKey]):
         added_count = 0
+        added_per_user: dict[str, int] = {}
         for cached_key in cached_keys:
             if self.cache_key(cached_key):
                 added_count += 1
+                if cached_key.added_by:
+                    added_per_user[cached_key.added_by] = added_per_user.get(cached_key.added_by, 0) + 1
 
         # Increment the cached count by the total number of added keys
         if added_count > 0:
             self.increment_cached_keycount(added_count)
+
+        # Increment each contributor's cached key count (atomic in-DB increment)
+        if added_per_user:
+            for user_id, count in added_per_user.items():
+                self.db.session.execute(
+                    UserModel.__table__.update()
+                    .where(UserModel.id == user_id)
+                    .values(key_count=UserModel.key_count + count)
+                )
+            self.db.session.commit()
 
         return added_count
 

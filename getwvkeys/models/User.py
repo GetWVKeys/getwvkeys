@@ -37,5 +37,7 @@ class User(Base):
     public_flags = Column(Integer, nullable=False)
     api_key = Column(String(255, collation="utf8mb4_general_ci"), nullable=False)
     flags = Column(Integer, default=0, nullable=False)
+    # cached number of keys this user has contributed, maintained by Library.cache_keys
+    key_count = Column(Integer, default=0, server_default="0", nullable=False)
     prds = relationship("PRD", secondary=user_prd_association, back_populates="users")
     wvds = relationship("WVD", secondary=user_wvd_association, back_populates="users")
