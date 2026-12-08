@@ -47,6 +47,7 @@ from pywidevine.exceptions import InvalidSession as WidevineInvalidSession
 from pywidevine.exceptions import SignatureMismatch as WidevineSignatureMismatch
 from pywidevine.exceptions import TooManySessions as WidevineTooManySessions
 from sqlalchemy import func, text
+from sqlalchemy.exc import IntegrityError
 from werkzeug.exceptions import BadRequest
 
 from getwvkeys import config
@@ -144,7 +145,7 @@ class Library:
         return added_count
 
     def cache_key(self, cached_key: CachedKey):
-        # do not add existing kid and key_ pairs
+        # do not add existing kid and key_ pairs; a kid can have several different keys
         if KeyModel.query.filter_by(kid=cached_key.kid, key_=cached_key.key).first():
             return False  # Return False if key already exists
         k = KeyModel(
@@ -154,8 +155,13 @@ class Library:
             license_url=cached_key.license_url,
             key_=cached_key.key,
         )
-        self.db.session.merge(k)
-        self.db.session.commit()
+        self.db.session.add(k)
+        try:
+            self.db.session.commit()
+        except IntegrityError:
+            # the same pair was inserted concurrently (uq_keys__kid_key)
+            self.db.session.rollback()
+            return False
         return True  # Return True if key was added
 
     def get_keycount_approx(self):

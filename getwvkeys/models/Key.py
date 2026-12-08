@@ -17,16 +17,19 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 import time
 
-from sqlalchemy import Column, ForeignKey, Integer, String, Text
+from sqlalchemy import Column, ForeignKey, Integer, String, Text, UniqueConstraint
 
 from getwvkeys.models.Base import Base
 
 
 class Key(Base):
     __tablename__ = "keys_"
+    # a kid can have multiple keys, so rows are identified by id and (kid, key_) is unique
+    __table_args__ = (UniqueConstraint("kid", "key_", name="uq_keys__kid_key"),)
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
     kid = Column(
         String(32, collation="utf8mb4_general_ci"),
-        primary_key=True,
         nullable=False,
     )
     added_at = Column(Integer, nullable=False, default=lambda: int(time.time()))
