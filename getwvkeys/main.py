@@ -73,6 +73,7 @@ from getwvkeys.blueprints.me_blueprint import blueprint as me_blueprint
 # these need to be kept
 from getwvkeys.decorators import authentication_required
 from getwvkeys.import_worker import ImportWorker
+from getwvkeys.libraries import get_external_remote_cdm
 from getwvkeys.models.Shared import db
 from getwvkeys.models.TrafficLog import TrafficLog
 from getwvkeys.redis import Redis
@@ -174,7 +175,7 @@ Request.on_json_loading_failed = on_json_loading_failed
 def blacklist_check(device, license_url):
     # check if the license url is blacklisted, but only run this check on GetWVKeys owned device
     if (
-        (device in config.SYSTEM_WVDS or device in config.SYSTEM_PRDS)
+        (device in config.SYSTEM_WVDS or device in config.SYSTEM_PRDS or get_external_remote_cdm(device))
         and blacklist.is_url_blacklisted(license_url)
         and not current_user.is_blacklist_exempt()
     ):
@@ -499,7 +500,10 @@ def api():
         drm_type: DRMType = DRMType.INVALID
         service = None
 
-        if device_hash is None or device_hash == "":
+        if get_external_remote_cdm(device_hash):
+            # external remote CDMs are configured in config.toml and are always Widevine
+            drm_type = DRMType.WIDEVINE
+        elif device_hash is None or device_hash == "":
             # try to determine the drm type from the pssh
             drm_type = library.get_pssh_drm_type(pssh)
             logger.debug(f"[DEBUG] Detected DRM type from PSSH: {drm_type}")

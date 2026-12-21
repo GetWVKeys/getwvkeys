@@ -14,7 +14,7 @@ Flask = "^2.2.5"
 Flask-Login = "^0.6.1"
 oauthlib = "3.2.2"
 requests = "^2.31.0"
-protobuf = "^4.24.1"
+protobuf = "^6.33.0"
 pycryptodomex = "^3.14.1"
 PyYAML = "^6.0"
 coloredlogs = "^15.0.1"
@@ -30,7 +30,7 @@ waitress = "^3.0.0"
 flask-caching = "^2.3.0"
 toml = "^0.10.2"
 alembic = "^1.14.0"
-pywidevine = "^1.8.0"
+pywidevine = {git = "https://github.com/puyodead1/pywidevine"}
 pyplayready = {git = "https://github.com/GetWVKeys/pyplayready"}
 
 [tool.poetry.scripts]

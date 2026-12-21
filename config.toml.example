@@ -35,7 +35,15 @@ partial = true
 url = "https://example.com/some_page_to_block"
 partial = false
 
-[[external_build_info]]
-buildinfo = "build_info_string"
-url = "https://example.com/api"
-token = "s3cr$t"
+# External remote CDMs: Widevine CDMs served by a pywidevine serve compatible API.
+# Pass the name as device_hash on /api (or in the web form) to use it instead of a local WVD.
+# host, secret, device_name, system_id and security_level are the usual pywidevine RemoteCdm
+# settings; device_type defaults to CHROME (ANDROID is the other option).
+[[external_remote_cdm]]
+name = "chrome_win_x64"
+host = "https://example.com/remote-cdm"
+secret = "s3cr$t"
+device_name = "win_x64"
+system_id = 1234
+security_level = 3
+device_type = "CHROME"

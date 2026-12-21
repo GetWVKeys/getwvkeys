@@ -96,58 +96,6 @@ class PlayReady(BaseService):
         except ConnectionError as e:
             raise BadRequest(f"Connection error: {e.args[0].reason}")
 
-    # def external_license(self, method, params, web=False):
-    #     entry = next(
-    #         (
-    #             entry
-    #             for entry in config.EXTERNAL_API_BUILD_INFOS
-    #             if entry["buildinfo"] == self.buildinfo
-    #         ),
-    #         None,
-    #     )
-    #     if not entry:
-    #         raise BadRequest("Invalid buildinfo")
-    #     api = entry["url"]
-    #     payload = {"method": method, "params": params, "token": entry["token"]}
-    #     r = requests.post(api, headers=self.headers, json=payload, proxies=self.proxy)
-    #     if r.status_code != 200:
-    #         if "message" in r.text:
-    #             raise Exception(f"Error: {r.json()['message']}")
-    #         raise Exception(f"Unknown Error: [{r.status_code}] {r.text}")
-    #     if method == "GetChallenge":
-    #         d = r.json()
-    #         if entry["version"] == 2:
-    #             challenge = d["message"]["challenge"]
-    #             self.session_id = d["message"]["session_id"]
-    #         else:
-    #             challenge = d["challenge"]
-    #             self.session_id = d["session_id"]
-    #         if not web:
-    #             return jsonify({"challenge": challenge, "session_id": self.session_id})
-    #         return challenge
-    #     elif method == "GetKeys":
-    #         d = r.json()
-    #         if entry["version"] == 2:
-    #             keys = d["message"]["keys"]
-    #         else:
-    #             keys = d["keys"]
-    #         for x in keys:
-    #             kid = x["kid"]
-    #             key = x["key"]
-    #             self.content_keys.append(
-    #                 CachedKey(
-    #                     kid,
-    #                     self.time,
-    #                     self.user_id,
-    #                     self.license_url,
-    #                     "{}:{}".format(kid, key),
-    #                 )
-    #             )
-    #     elif method == "GetKeysX":
-    #         raise NotImplemented()
-    #     else:
-    #         raise Exception("Unknown method")
-
     def run(self):
         # Search for cached keys first
         if not self.force and self.kid:
@@ -167,37 +115,6 @@ class PlayReady(BaseService):
                 self.headers = json.loads(self.headers)
             except (Exception,):
                 self.headers = self.yamldomagic(self.headers)
-
-            # if is_custom_buildinfo(self.buildinfo):
-            #     if not self.server_certificate:
-            #         try:
-            #             self.server_certificate = self.post_data(
-            #                 self.license_url, self.headers, base64.b64decode("CAQ="), self.proxy
-            #             )
-            #         except Exception as e:
-            #             raise BadRequest(
-            #                 f"Failed to retrieve server certificate: {e}. Please provide a server certificate manually."
-            #             )
-            #     params = {
-            #         "init": self.pssh,
-            #         "cert": self.server_certificate,
-            #         "raw": False,
-            #         "licensetype": "STREAMING",
-            #         "device": "api",
-            #     }
-            #     challenge = self.external_license("GetChallenge", params, web=True)
-
-            #     # post challenge to license server
-            #     license = self.post_data(self.license_url, self.headers, base64.b64decode(challenge), self.proxy)
-
-            #     params = {"cdmkeyresponse": license, "session_id": self.session_id}
-            #     self.external_license("GetKeys", params=params, web=True)
-
-            #     # caching
-            #     data = self._cache_keys()
-            #     if curl:
-            #         return jsonify(data)
-            #     return render_template("success.html", page_title="Success", results=data)
 
             prd = self.library.get_prd_by_hash(self.device)
             if not prd:

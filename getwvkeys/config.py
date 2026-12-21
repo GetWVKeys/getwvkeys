@@ -65,7 +65,8 @@ LOG_FORMAT = CONFIG["general"].get(
 LOG_DATE_FORMAT = CONFIG["general"].get("log_date_format", "%I:%M:%S")
 WVK_LOG_FILE_PATH = pathlib.Path(os.getcwd(), "logs", f"GWVK_{time.strftime('%Y-%m-%d')}.log")
 URL_BLACKLIST = CONFIG.get("url_blacklist", [])
-EXTERNAL_API_BUILD_INFOS = CONFIG.get("external_build_info", [])
+# Widevine remote CDMs (pywidevine serve compatible APIs), usable by name as a device hash
+EXTERNAL_REMOTE_CDMS = CONFIG.get("external_remote_cdm", [])
 # List of WVDs that should use the blacklist, these are considered to be GetWVKeys System WVDs.
 SYSTEM_WVDS = CONFIG["general"].get("system_wvds", [])
 # List of PRDs that should use the blacklist, these are considered to be GetWVKeys System PRDs.

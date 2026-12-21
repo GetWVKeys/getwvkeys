@@ -130,15 +130,11 @@ pr_sessions = CdmSessionStore()
 sessions: dict[str, Union[WidevineCdm, PlayreadyCdm]] = dict()
 
 
-# def is_custom_buildinfo(buildinfo):
-#     return next(
-#         (
-#             True
-#             for entry in config.EXTERNAL_API_BUILD_INFOS
-#             if entry["buildinfo"] == buildinfo
-#         ),
-#         False,
-#     )
+def get_external_remote_cdm(device: Union[str, None]) -> Union[dict, None]:
+    """Return the [[external_remote_cdm]] entry named by device, if any"""
+    if not device:
+        return None
+    return next((entry for entry in config.EXTERNAL_REMOTE_CDMS if entry.get("name") == device), None)
 
 
 class Library:

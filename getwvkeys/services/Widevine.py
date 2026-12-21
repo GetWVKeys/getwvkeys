@@ -10,6 +10,8 @@ from google.protobuf.message import DecodeError
 from pywidevine import PSSH as WidevinePSSH
 from pywidevine import Cdm as WidevineCdm
 from pywidevine import Device as WidevineDevice
+from pywidevine import DeviceTypes as WidevineDeviceTypes
+from pywidevine import RemoteCdm as WidevineRemoteCdm
 from pywidevine.exceptions import InvalidInitData as WidevineInvalidInitData
 from pywidevine.exceptions import InvalidLicenseMessage as WidevineInvalidLicenseMessage
 from pywidevine.exceptions import InvalidSession as WidevineInvalidSession
@@ -18,7 +20,7 @@ from pywidevine.exceptions import TooManySessions as WidevineTooManySessions
 from requests.exceptions import ProxyError
 from werkzeug.exceptions import BadRequest, InternalServerError
 
-from getwvkeys.libraries import Library, wv_sessions
+from getwvkeys.libraries import Library, get_external_remote_cdm, wv_sessions
 from getwvkeys.services.BaseService import BaseService
 from getwvkeys.utils import CachedKey
 
@@ -97,58 +99,6 @@ class Widevine(BaseService):
         except ConnectionError as e:
             raise BadRequest(f"Connection error: {e.args[0].reason}")
 
-    # def external_license(self, method, params, web=False):
-    #     entry = next(
-    #         (
-    #             entry
-    #             for entry in config.EXTERNAL_API_BUILD_INFOS
-    #             if entry["buildinfo"] == self.buildinfo
-    #         ),
-    #         None,
-    #     )
-    #     if not entry:
-    #         raise BadRequest("Invalid buildinfo")
-    #     api = entry["url"]
-    #     payload = {"method": method, "params": params, "token": entry["token"]}
-    #     r = requests.post(api, headers=self.headers, json=payload, proxies=self.proxy)
-    #     if r.status_code != 200:
-    #         if "message" in r.text:
-    #             raise Exception(f"Error: {r.json()['message']}")
-    #         raise Exception(f"Unknown Error: [{r.status_code}] {r.text}")
-    #     if method == "GetChallenge":
-    #         d = r.json()
-    #         if entry["version"] == 2:
-    #             challenge = d["message"]["challenge"]
-    #             self.session_id = d["message"]["session_id"]
-    #         else:
-    #             challenge = d["challenge"]
-    #             self.session_id = d["session_id"]
-    #         if not web:
-    #             return jsonify({"challenge": challenge, "session_id": self.session_id})
-    #         return challenge
-    #     elif method == "GetKeys":
-    #         d = r.json()
-    #         if entry["version"] == 2:
-    #             keys = d["message"]["keys"]
-    #         else:
-    #             keys = d["keys"]
-    #         for x in keys:
-    #             kid = x["kid"]
-    #             key = x["key"]
-    #             self.content_keys.append(
-    #                 CachedKey(
-    #                     kid,
-    #                     self.time,
-    #                     self.user_id,
-    #                     self.license_url,
-    #                     "{}:{}".format(kid, key),
-    #                 )
-    #             )
-    #     elif method == "GetKeysX":
-    #         raise NotImplemented()
-    #     else:
-    #         raise Exception("Unknown method")
-
     def run(self):
         # Search for cached keys first
         if not self.force and self.kid:
@@ -169,18 +119,25 @@ class Widevine(BaseService):
             except (Exception,):
                 self.headers = self.yamldomagic(self.headers)
 
-            wvd = self.library.get_wvd_by_hash(self.device)
-            if not wvd:
-                raise BadRequest("WVD not found")
-
             # always start from a fresh CDM for the requested device; a client-supplied session id
             # must not pull in another session's CDM (possibly for a different device)
-            cdm = WidevineCdm.from_device(WidevineDevice.loads(wvd.wvd))
+            remote = get_external_remote_cdm(self.device)
+            if remote:
+                cdm = self._connect_remote_cdm(remote)
+            else:
+                wvd = self.library.get_wvd_by_hash(self.device)
+                if not wvd:
+                    raise BadRequest("WVD not found")
+                cdm = WidevineCdm.from_device(WidevineDevice.loads(wvd.wvd))
 
             try:
                 self.session_id = cdm.open().hex()
             except WidevineTooManySessions as e:
                 raise InternalServerError("[Widevine] Too many open sessions, please try again in a few minutes")
+            except (ValueError, requests.RequestException) as e:
+                # remote CDMs report failures (including their own session limits) as ValueError
+                logger.exception(e)
+                raise InternalServerError("[Widevine] The remote CDM could not open a session, please try again later")
 
             # the session is only kept when a challenge is handed back for the license step
             keep_session = False
@@ -321,12 +278,29 @@ class Widevine(BaseService):
             finally:
                 self._end_session(cdm)
 
+    @staticmethod
+    def _connect_remote_cdm(remote: dict) -> WidevineRemoteCdm:
+        """Connect to an [[external_remote_cdm]] (a pywidevine serve compatible API)"""
+        try:
+            return WidevineRemoteCdm(
+                device_type=WidevineDeviceTypes[str(remote.get("device_type", "CHROME")).upper()],
+                system_id=int(remote["system_id"]),
+                security_level=int(remote["security_level"]),
+                host=remote["host"],
+                secret=remote["secret"],
+                device_name=remote["device_name"],
+            )
+        except (KeyError, ValueError, requests.RequestException) as e:
+            logger.exception(e)
+            raise InternalServerError("[Widevine] The remote CDM is unavailable, please try again later")
+
     def _end_session(self, cdm: WidevineCdm):
         """Close the CDM session and forget it; safe to call on an already-closed session"""
         wv_sessions.pop(self.session_id)
         try:
             cdm.close(session_id=bytes.fromhex(self.session_id))
-        except WidevineInvalidSession:
+        except (WidevineInvalidSession, ValueError, requests.RequestException):
+            # already closed, or a remote CDM that can't be reached; its session expires there
             pass
 
     def _cache_keys(self):
